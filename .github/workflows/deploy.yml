@@ -18,9 +18,9 @@ jobs:
           port: ${{ secrets.VPS_PORT }}
           script: |
             set -e
-            cd /duong/dan/thu/muc/du/an
+            cd /var/www/loan-app
             git fetch origin main
             git reset --hard origin/main
             npm install --omit=dev
-            pm2 restart ten_app_pm2 --update-env
+            pm2 restart loan-app --update-env
             pm2 save
