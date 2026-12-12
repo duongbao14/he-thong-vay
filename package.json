@@ -1,3 +1,4 @@
+cat << 'EOF' > /var/www/loan-app/package.json
 {
   "name": "ho-so-vay-online",
   "version": "1.0.0",
@@ -11,3 +12,5 @@
     "telegraf": "^4.16.3"
   }
 }
+EOF
+npm install
