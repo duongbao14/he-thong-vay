@@ -7,200 +7,220 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk'; // Bot chính
-const SOURCE_GROUP_ID = -1003645575289;   // Nhóm duyệt hồ sơ
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk'; // Bot chính
+const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
-const MDM_GROUP_ID = -1004430700287;         // Nhóm MDM
-const ICLOUD_GROUP_ID = -1003472574391;   // Nhóm iCloud
+const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
+const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
 // ======================================
 
 const bot = new Telegraf(BOT_TOKEN);
-const pendingReview = new Map(); // Dùng để lưu ID của các hình ảnh đính kèm
+const pendingReview = new Map(); // Lưu thông tin hồ sơ & ảnh chờ duyệt
+
+function resolveTargetGroupId(meta = {}) {
+  if (meta.vtdType === 'icloud') return ICLOUD_GROUP_ID;
+  if (meta.vtdType === 'store') return MDM_GROUP_ID;
+  if (meta.category === 'Trả Góp Máy') return MDM_GROUP_ID;
+  return MDM_GROUP_ID;
+}
+
+function buildDecisionKeyboard(recordId) {
+  return Markup.inlineKeyboard([
+    [
+      Markup.button.callback('✅ Duyệt', `approve_${recordId}`),
+      Markup.button.callback('❌ Không duyệt', `reject_${recordId}`),
+    ],
+  ]);
+}
+
+async function cleanupPhotos(ctx, photoIds = []) {
+  for (const photoId of photoIds) {
+    await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
+  }
+}
+
+async function forwardRecordAndPhotos(ctx, sourceMessageId, targetGroupId, photoIds = []) {
+  await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
+  for (const photoId of photoIds) {
+    await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, photoId);
+    await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
+  }
+}
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// API Nhận hồ sơ từ trang Web gửi lên và tự động tạo nút bấm
-app.post('/api/submit-form', upload.fields([
-  { name: 'cccd_front', maxCount: 1 },
-  { name: 'cccd_back', maxCount: 1 },
-  { name: 'portrait', maxCount: 1 }
-]), async (req, res) => {
-  try {
-    const data = req.body;
-    const files = req.files || {};
+// API Nhận hồ sơ từ trang Web gửi lên và tạo 2 nút: Duyệt / Không duyệt
+app.post(
+  '/api/submit-form',
+  upload.fields([
+    { name: 'cccd_front', maxCount: 1 },
+    { name: 'cccd_back', maxCount: 1 },
+    { name: 'portrait', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    try {
+      const data = req.body;
+      const files = req.files || {};
 
-    let categoryText = (data.category || '').toUpperCase();
-    if (data.category === 'Vay Tiêu Dùng') {
-      if (data.vtd_type === 'icloud') categoryText += ' (Tài Lộc iCloud)';
-      else if (data.vtd_type === 'store') categoryText += ' (Thông Qua Cửa Hàng)';
-    }
+      let categoryText = (data.category || '').toUpperCase();
+      if (data.category === 'Vay Tiêu Dùng') {
+        if (data.vtd_type === 'icloud') categoryText += ' (Tài Lộc iCloud)';
+        else if (data.vtd_type === 'store') categoryText += ' (Thông Qua Cửa Hàng)';
+      }
 
-    let message = 
-`📌 LOẠI HỒ SƠ: ${categoryText}
-Tên khách hàng : ${data.fullname || ''}
-Sdt : ${data.phone || ''}
-Sdt zalo : ${data.zalo_phone || ''}
-Nghề nghiệp : ${data.job || ''}
-Địa chỉ : ${data.address || ''}
-Tên người thân : ${data.parent_name || ''}
-SDT người thân : ${data.parent_phone || ''}
-Link fb khách hàng : ${data.fb_kh || ''}
-Link fb người thân 1 : ${data.fb_nt1 || ''}
-Link fb người thân 2 : ${data.fb_nt2 || ''}
-Loại máy : ${data.device_type || ''}
-Dung lượng máy : ${data.device_storage || ''}
-IMEI 1 : ${data.imei1 || ''}
-IMEI 2 : ${data.imei2 || ''}
-Seri máy : ${data.seri || ''}`;
+      let message =
+        `📌 LOẠI HỒ SƠ: ${categoryText}\n` +
+        `Tên khách hàng : ${data.fullname || ''}\n` +
+        `Sdt : ${data.phone || ''}\n` +
+        `Sdt zalo : ${data.zalo_phone || ''}\n` +
+        `Nghề nghiệp : ${data.job || ''}\n` +
+        `Địa chỉ : ${data.address || ''}\n` +
+        `Tên người thân : ${data.parent_name || ''}\n` +
+        `SDT người thân : ${data.parent_phone || ''}\n` +
+        `Link fb khách hàng : ${data.fb_kh || ''}\n` +
+        `Link fb người thân 1 : ${data.fb_nt1 || ''}\n` +
+        `Link fb người thân 2 : ${data.fb_nt2 || ''}\n` +
+        `Loại máy : ${data.device_type || ''}\n` +
+        `Dung lượng máy : ${data.device_storage || ''}\n` +
+        `IMEI 1 : ${data.imei1 || ''}\n` +
+        `IMEI 2 : ${data.imei2 || ''}\n` +
+        `Seri máy : ${data.seri || ''}`;
 
-    if (data.category === 'Trả Góp Máy') {
-      message += `
-Giá trị máy : ${data.device_value || ''} VNĐ
-Trả trước : ${data.prepaid_amount || ''} VNĐ
-Giữ CCCD khách : ${data.keep_cccd || ''}
-Tên cửa hàng : ${data.store_name || ''}
-Số điện thoại cửa hàng : ${data.store_phone || ''}
-Địa chỉ cửa hàng : ${data.store_address || ''}
-Số tiền vay + tháng : ${data.loan_info || ''}
-Góp hàng tháng: ${data.monthly_payment || ''}`;
-    } else {
-      if (data.vtd_type === 'icloud') {
-        message += `
-Giữ CCCD khách : ${data.keep_cccd || ''}
-Máy chủ : ${data.server || ''}
-CTV : ${data.staff || ''}`;
-      } else if (data.vtd_type === 'store') {
-        message += `
-Giữ CCCD khách : ${data.keep_cccd || ''}
-Tên cửa hàng : ${data.store_name || ''}
-Số điện thoại cửa hàng : ${data.store_phone || ''}
-Địa chỉ cửa hàng : ${data.store_address || ''}`;
+      if (data.category === 'Trả Góp Máy') {
+        message +=
+          `\nGiá trị máy : ${data.device_value || ''} VNĐ\n` +
+          `Trả trước : ${data.prepaid_amount || ''} VNĐ\n` +
+          `Giữ CCCD khách : ${data.keep_cccd || ''}\n` +
+          `Tên cửa hàng : ${data.store_name || ''}\n` +
+          `Số điện thoại cửa hàng : ${data.store_phone || ''}\n` +
+          `Địa chỉ cửa hàng : ${data.store_address || ''}\n` +
+          `Số tiền vay + tháng : ${data.loan_info || ''}\n` +
+          `Góp hàng tháng: ${data.monthly_payment || ''}`;
       } else {
-        message += `
-Giữ CCCD khách : ${data.keep_cccd || ''}`;
+        if (data.vtd_type === 'icloud') {
+          message +=
+            `\nGiữ CCCD khách : ${data.keep_cccd || ''}\n` +
+            `Máy chủ : ${data.server || ''}\n` +
+            `CTV : ${data.staff || ''}`;
+        } else if (data.vtd_type === 'store') {
+          message +=
+            `\nGiữ CCCD khách : ${data.keep_cccd || ''}\n` +
+            `Tên cửa hàng : ${data.store_name || ''}\n` +
+            `Số điện thoại cửa hàng : ${data.store_phone || ''}\n` +
+            `Địa chỉ cửa hàng : ${data.store_address || ''}`;
+        } else {
+          message += `\nGiữ CCCD khách : ${data.keep_cccd || ''}`;
+        }
+
+        message +=
+          `\nSố tiền vay + tháng : ${data.loan_info || ''}\n` +
+          `Góp hàng tháng: ${data.monthly_payment || ''}`;
       }
 
-      message += `
-Số tiền vay + tháng : ${data.loan_info || ''}
-Góp hàng tháng: ${data.monthly_payment || ''}`;
+      // 1. Gửi tin nhắn văn bản kèm đúng 2 nút: Duyệt / Không duyệt
+      const sentMsg = await bot.telegram.sendMessage(
+        SOURCE_GROUP_ID,
+        message,
+        buildDecisionKeyboard('pending')
+      );
+      const rootMsgId = sentMsg.message_id;
+
+      // Gắn đúng rootMsgId vào 2 nút
+      await bot.telegram.editMessageReplyMarkup(
+        SOURCE_GROUP_ID,
+        rootMsgId,
+        undefined,
+        buildDecisionKeyboard(rootMsgId).reply_markup
+      );
+
+      // 2. Gửi ảnh đính kèm lên nhóm duyệt và lưu lại ID
+      const photoMsgIds = [];
+      const sendPhotoField = async (fileArr, caption) => {
+        if (fileArr && fileArr[0]) {
+          const photoMsg = await bot.telegram.sendPhoto(
+            SOURCE_GROUP_ID,
+            {
+              source: fileArr[0].buffer,
+              filename: 'image.jpg',
+            },
+            { caption }
+          );
+          photoMsgIds.push(photoMsg.message_id);
+        }
+      };
+
+      await sendPhotoField(files.cccd_front, `🪪 CCCD Trước - ${data.fullname || ''}`);
+      await sendPhotoField(files.cccd_back, `🪪 CCCD Sau - ${data.fullname || ''}`);
+      await sendPhotoField(files.portrait, `👤 Chân Dung - ${data.fullname || ''}`);
+
+      pendingReview.set(rootMsgId, {
+        sourceMessageId: rootMsgId,
+        photoIds: photoMsgIds,
+        category: data.category || '',
+        vtdType: data.vtd_type || '',
+        rawText: message,
+      });
+
+      res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
+    } catch (error) {
+      console.error('Lỗi xử lý gửi form:', error.message);
+      res.status(500).json({ success: false, message: error.message });
     }
-
-    // 1. Gửi tin nhắn văn bản
-    const sentMsg = await bot.telegram.sendMessage(SOURCE_GROUP_ID, message, {
-      ...Markup.inlineKeyboard([
-        [Markup.button.callback('1️⃣ MDM', `btnmdm_dummy`)],
-        [Markup.button.callback('2️⃣ iCloud', `btnicloud_dummy`)],
-        [Markup.button.callback('❌ Từ chối hồ sơ', `btnreject_dummy`)],
-      ])
-    });
-
-    const rootMsgId = sentMsg.message_id;
-
-    // Cập nhật lại nút bấm chứa rootMsgId
-    await bot.telegram.editMessageReplyMarkup(SOURCE_GROUP_ID, rootMsgId, undefined, Markup.inlineKeyboard([
-      [Markup.button.callback('1️⃣ MDM', `btnmdm_${rootMsgId}`)],
-      [Markup.button.callback('2️⃣ iCloud', `btnicloud_${rootMsgId}`)],
-      [Markup.button.callback('❌ Từ chối hồ sơ', `btnreject_${rootMsgId}`)],
-    ]).reply_markup);
-
-    // Mảng chứa ID của các ảnh để forward sau này
-    const photoMsgIds = [];
-
-    // 2. Gửi các ảnh đính kèm (nếu có) lên nhóm duyệt và lưu lại ID
-    const sendPhotoField = async (fileArr, caption) => {
-      if (fileArr && fileArr[0]) {
-        const photoMsg = await bot.telegram.sendPhoto(SOURCE_GROUP_ID, {
-          source: fileArr[0].buffer,
-          filename: 'image.jpg'
-        }, { caption });
-        photoMsgIds.push(photoMsg.message_id);
-      }
-    };
-
-    await sendPhotoField(files.cccd_front, `🪪 CCCD Trước - ${data.fullname}`);
-    await sendPhotoField(files.cccd_back, `🪪 CCCD Sau - ${data.fullname}`);
-    await sendPhotoField(files.portrait, `👤 Chân Dung - ${data.fullname}`);
-
-    pendingReview.set(rootMsgId, { 
-      sourceMessageId: rootMsgId,
-      photoIds: photoMsgIds 
-    });
-
-    res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
-  } catch (error) {
-    console.error('Lỗi xử lý gửi form:', error.message);
-    res.status(500).json({ success: false, message: error.message });
   }
-});
+);
 
-// Xử lý sự kiện bấm nút 1️⃣ MDM
-bot.action(/btnmdm_(\d+)/, async (ctx) => {
+// Xử lý khi bấm nút ✅ Duyệt
+bot.action(/^approve_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
   const reviewData = pendingReview.get(sourceMessageId);
 
+  if (!reviewData) {
+    await ctx.answerCbQuery('Hồ sơ đã xử lý hoặc không còn tồn tại!', { show_alert: true });
+    return;
+  }
+
+  // Xóa tạm dữ liệu để chặn bấm đúp nhiều lần
+  pendingReview.delete(sourceMessageId);
+
   try {
-    await bot.telegram.forwardMessage(MDM_GROUP_ID, SOURCE_GROUP_ID, sourceMessageId);
+    const targetGroupId = resolveTargetGroupId(reviewData);
+    const targetLabel = targetGroupId === ICLOUD_GROUP_ID ? 'nhóm iCloud' : 'nhóm MDM';
 
-    if (reviewData && reviewData.photoIds) {
-      for (const photoId of reviewData.photoIds) {
-        await bot.telegram.forwardMessage(MDM_GROUP_ID, SOURCE_GROUP_ID, photoId);
-        await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
-      }
-    }
-
-    await ctx.editMessageText('✅ Đã chuyển hồ sơ sang nhóm MDM.');
-    await ctx.answerCbQuery('Đã chuyển sang MDM kèm ảnh!');
-    pendingReview.delete(sourceMessageId);
+    await forwardRecordAndPhotos(ctx, sourceMessageId, targetGroupId, reviewData.photoIds);
+    await ctx.editMessageText(
+      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel}.`
+    );
+    await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
   } catch (err) {
-    console.error('Lỗi MDM:', err.message);
-    await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!');
+    // Khôi phục lại nếu chuyển tin nhắn lỗi
+    pendingReview.set(sourceMessageId, reviewData);
+    console.error('Lỗi duyệt hồ sơ:', err.message);
+    await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true });
   }
 });
 
-// Xử lý sự kiện bấm nút 2️⃣ iCloud
-bot.action(/btnicloud_(\d+)/, async (ctx) => {
+// Xử lý khi bấm nút ❌ Không duyệt
+bot.action(/^reject_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
   const reviewData = pendingReview.get(sourceMessageId);
 
-  try {
-    await bot.telegram.forwardMessage(ICLOUD_GROUP_ID, SOURCE_GROUP_ID, sourceMessageId);
-
-    if (reviewData && reviewData.photoIds) {
-      for (const photoId of reviewData.photoIds) {
-        await bot.telegram.forwardMessage(ICLOUD_GROUP_ID, SOURCE_GROUP_ID, photoId);
-        await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
-      }
-    }
-
-    await ctx.editMessageText('✅ Đã chuyển hồ sơ sang nhóm iCloud.');
-    await ctx.answerCbQuery('Đã chuyển sang iCloud kèm ảnh!');
-    pendingReview.delete(sourceMessageId);
-  } catch (err) {
-    console.error('Lỗi iCloud:', err.message);
-    await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!');
+  if (!reviewData) {
+    await ctx.answerCbQuery('Hồ sơ đã xử lý hoặc không còn tồn tại!', { show_alert: true });
+    return;
   }
-});
 
-// Xử lý sự kiện bấm nút ❌ Từ chối hồ sơ
-bot.action(/btnreject_(\d+)/, async (ctx) => {
-  const sourceMessageId = Number(ctx.match[1]);
-  const reviewData = pendingReview.get(sourceMessageId);
+  pendingReview.delete(sourceMessageId);
 
   try {
-    if (reviewData && reviewData.photoIds) {
-      for (const photoId of reviewData.photoIds) {
-        await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
-      }
-    }
-
-    await ctx.editMessageText('❌ Đã TỪ CHỐI hồ sơ.');
-    await ctx.answerCbQuery('Đã từ chối!');
-    pendingReview.delete(sourceMessageId);
+    await cleanupPhotos(ctx, reviewData.photoIds);
+    await ctx.editMessageText(`${reviewData.rawText}\n\n❌ KHÔNG DUYỆT hồ sơ.`);
+    await ctx.answerCbQuery('Đã từ chối hồ sơ!');
   } catch (err) {
-    console.error('Lỗi từ chối:', err.message);
-    await ctx.answerCbQuery('Có lỗi xảy ra!');
+    pendingReview.set(sourceMessageId, reviewData);
+    console.error('Lỗi không duyệt hồ sơ:', err.message);
+    await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true });
   }
 });
 
