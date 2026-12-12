@@ -16,40 +16,50 @@ const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
 // ======================================
 
 const PENDING_FILE = path.join(__dirname, 'pending_review.json');
-const MAX_AGE_MS = 24 * 60 * 60 * 1000; // Tự xóa hồ sơ chờ quá 24h
+const MAX_AGE_MS = 24 * 60 * 60 * 1000; // Tự dọn dữ liệu sau 24h
 
-function loadPendingReview() {
+function loadState() {
   try {
-    if (!fs.existsSync(PENDING_FILE)) return new Map();
+    if (!fs.existsSync(PENDING_FILE)) {
+      return { pending: new Map(), handledIds: new Set() };
+    }
     const raw = JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8'));
     const now = Date.now();
-    const map = new Map();
+    const pending = new Map();
+    const handledIds = new Set(Array.isArray(raw.handledIds) ? raw.handledIds.map(Number) : []);
 
-    for (const [key, val] of Object.entries(raw || {})) {
+    const sourceEntries = raw.pending && typeof raw.pending === 'object' ? raw.pending : raw;
+    for (const [key, val] of Object.entries(sourceEntries)) {
+      if (key === 'handledIds') continue;
       const id = Number(key);
       if (!Number.isFinite(id) || !val) continue;
+      if (handledIds.has(id)) continue;
       if (val.createdAt && now - val.createdAt > MAX_AGE_MS) continue;
-      map.set(id, val);
+      pending.set(id, val);
     }
-    return map;
+
+    return { pending, handledIds };
   } catch (err) {
     console.error('❌ Lỗi đọc pending_review.json:', err.message);
-    return new Map();
+    return { pending: new Map(), handledIds: new Set() };
   }
 }
 
-function savePendingReview(mapObj) {
+function saveState(pendingMap, handledSet) {
   try {
-    const obj = Object.fromEntries(mapObj.entries());
-    fs.writeFileSync(PENDING_FILE, JSON.stringify(obj, null, 2), 'utf8');
+    const payload = {
+      pending: Object.fromEntries(pendingMap.entries()),
+      handledIds: Array.from(handledSet).slice(-1000),
+    };
+    fs.writeFileSync(PENDING_FILE, JSON.stringify(payload, null, 2), 'utf8');
   } catch (err) {
     console.error('❌ Lỗi ghi pending_review.json:', err.message);
   }
 }
 
 const bot = new Telegraf(BOT_TOKEN);
-const pendingReview = loadPendingReview();
-savePendingReview(pendingReview);
+const { pending: pendingReview, handledIds } = loadState();
+saveState(pendingReview, handledIds);
 
 bot.catch((err, ctx) => {
   console.error(`❌ Lỗi Telegraf (${ctx ? ctx.updateType : 'unknown'}):`, err.message || err);
@@ -77,12 +87,22 @@ async function cleanupPhotos(ctx, photoIds = []) {
   }
 }
 
-async function forwardRecordAndPhotos(ctx, sourceMessageId, targetGroupId, photoIds = []) {
-  await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
-  for (const photoId of photoIds) {
-    await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, photoId);
-    await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
-  }
+// Khóa cứng mỗi hồ sơ chỉ xử lý đúng 1 lần
+function claimOnce(sourceMessageId) {
+  if (handledIds.has(sourceMessageId)) return null;
+  const reviewData = pendingReview.get(sourceMessageId);
+  if (!reviewData) return null;
+
+  handledIds.add(sourceMessageId);
+  pendingReview.delete(sourceMessageId);
+  saveState(pendingReview, handledIds);
+  return reviewData;
+}
+
+function releaseClaim(sourceMessageId, reviewData) {
+  handledIds.delete(sourceMessageId);
+  pendingReview.set(sourceMessageId, reviewData);
+  saveState(pendingReview, handledIds);
 }
 
 app.use(express.json());
@@ -201,7 +221,7 @@ app.post(
         rawText: message,
         createdAt: Date.now(),
       });
-      savePendingReview(pendingReview);
+      saveState(pendingReview, handledIds);
 
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
@@ -211,56 +231,55 @@ app.post(
   }
 );
 
-// Xử lý khi bấm nút ✅ Duyệt
+// Xử lý khi bấm nút ✅ Duyệt (chỉ dùng 1 lần, không chuyển kèm ảnh)
 bot.action(/^approve_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
-  const reviewData = pendingReview.get(sourceMessageId);
+  const reviewData = claimOnce(sourceMessageId);
 
   if (!reviewData) {
-    await ctx.answerCbQuery('Hồ sơ đã xử lý hoặc không còn tồn tại!', { show_alert: true });
+    await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true });
     return;
   }
 
-  pendingReview.delete(sourceMessageId);
-  savePendingReview(pendingReview);
-
   try {
+    await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+
     const targetGroupId = resolveTargetGroupId(reviewData);
     const targetLabel = targetGroupId === ICLOUD_GROUP_ID ? 'nhóm iCloud' : 'nhóm MDM';
 
-    await forwardRecordAndPhotos(ctx, sourceMessageId, targetGroupId, reviewData.photoIds);
+    // Chỉ chuyển tin nhắn văn bản hồ sơ sang nhóm đích, không forward ảnh
+    await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
+
     await ctx.editMessageText(
-      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel}.`
+      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (không kèm ảnh).`
     );
     await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
   } catch (err) {
-    pendingReview.set(sourceMessageId, reviewData);
-    savePendingReview(pendingReview);
+    releaseClaim(sourceMessageId, reviewData);
     console.error('Lỗi duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true });
   }
 });
 
-// Xử lý khi bấm nút ❌ Không duyệt
+// Xử lý khi bấm nút ❌ Không duyệt (chỉ dùng 1 lần)
 bot.action(/^reject_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
-  const reviewData = pendingReview.get(sourceMessageId);
+  const reviewData = claimOnce(sourceMessageId);
 
   if (!reviewData) {
-    await ctx.answerCbQuery('Hồ sơ đã xử lý hoặc không còn tồn tại!', { show_alert: true });
+    await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true });
     return;
   }
 
-  pendingReview.delete(sourceMessageId);
-  savePendingReview(pendingReview);
-
   try {
+    await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
     await cleanupPhotos(ctx, reviewData.photoIds);
     await ctx.editMessageText(`${reviewData.rawText}\n\n❌ KHÔNG DUYỆT hồ sơ.`);
     await ctx.answerCbQuery('Đã từ chối hồ sơ!');
   } catch (err) {
-    pendingReview.set(sourceMessageId, reviewData);
-    savePendingReview(pendingReview);
+    releaseClaim(sourceMessageId, reviewData);
     console.error('Lỗi không duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true });
   }
