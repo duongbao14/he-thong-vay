@@ -1,19 +1,13 @@
 {
-  "name": "he-thong-vay",
+  "name": "ho-so-vay-online",
   "version": "1.0.0",
-  "description": "",
-  "main": "script.js",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node server.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
-    "express": "^5.2.1",
-    "multer": "^2.2.0",
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1",
     "telegraf": "^4.16.3"
   }
 }
