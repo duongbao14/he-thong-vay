@@ -45,21 +45,21 @@ function loadState() {
   }
 }
 
-function saveState(pendingMap, handledSet) {
-  try {
-    const payload = {
-      pending: Object.fromEntries(pendingMap.entries()),
-      handledIds: Array.from(handledSet).slice(-1000),
-    };
-    fs.writeFileSync(PENDING_FILE, JSON.stringify(payload, null, 2), 'utf8');
-  } catch (err) {
-    console.error('❌ Lỗi ghi pending_review.json:', err.message);
-  }
+let writeQueue = Promise.resolve();
+function saveStateAsync(pendingMap, handledSet) {
+  const payload = {
+    pending: Object.fromEntries(pendingMap.entries()),
+    handledIds: Array.from(handledSet).slice(-1000),
+  };
+  writeQueue = writeQueue
+    .then(() => fs.promises.writeFile(PENDING_FILE, JSON.stringify(payload, null, 2), 'utf8'))
+    .catch((err) => console.error('❌ Lỗi ghi pending_review.json:', err.message));
+  return writeQueue;
 }
 
 const bot = new Telegraf(BOT_TOKEN);
 const { pending: pendingReview, handledIds } = loadState();
-saveState(pendingReview, handledIds);
+saveStateAsync(pendingReview, handledIds);
 
 bot.catch((err, ctx) => {
   console.error(`❌ Lỗi Telegraf (${ctx ? ctx.updateType : 'unknown'}):`, err.message || err);
@@ -82,9 +82,12 @@ function buildDecisionKeyboard(recordId) {
 }
 
 async function cleanupPhotos(ctx, photoIds = []) {
-  for (const photoId of photoIds) {
-    await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {});
-  }
+  if (!photoIds || !photoIds.length) return;
+  await Promise.all(
+    photoIds.map((photoId) =>
+      ctx.telegram.deleteMessage(SOURCE_GROUP_ID, photoId).catch(() => {})
+    )
+  );
 }
 
 // Khóa cứng mỗi hồ sơ chỉ xử lý đúng 1 lần
@@ -95,14 +98,14 @@ function claimOnce(sourceMessageId) {
 
   handledIds.add(sourceMessageId);
   pendingReview.delete(sourceMessageId);
-  saveState(pendingReview, handledIds);
+  saveStateAsync(pendingReview, handledIds);
   return reviewData;
 }
 
 function releaseClaim(sourceMessageId, reviewData) {
   handledIds.delete(sourceMessageId);
   pendingReview.set(sourceMessageId, reviewData);
-  saveState(pendingReview, handledIds);
+  saveStateAsync(pendingReview, handledIds);
 }
 
 app.use(express.json());
@@ -138,8 +141,6 @@ app.post(
         `Tên người thân : ${data.parent_name || ''}\n` +
         `SDT người thân : ${data.parent_phone || ''}\n` +
         `Link fb khách hàng : ${data.fb_kh || ''}\n` +
-        `Link fb người thân 1 : ${data.fb_nt1 || ''}\n` +
-        `Link fb người thân 2 : ${data.fb_nt2 || ''}\n` +
         `Loại máy : ${data.device_type || ''}\n` +
         `Dung lượng máy : ${data.device_storage || ''}\n` +
         `IMEI 1 : ${data.imei1 || ''}\n` +
@@ -150,7 +151,6 @@ app.post(
         message +=
           `\nGiá trị máy : ${data.device_value || ''} VNĐ\n` +
           `Trả trước : ${data.prepaid_amount || ''} VNĐ\n` +
-          `Giữ CCCD khách : ${data.keep_cccd || ''}\n` +
           `Tên cửa hàng : ${data.store_name || ''}\n` +
           `Số điện thoại cửa hàng : ${data.store_phone || ''}\n` +
           `Địa chỉ cửa hàng : ${data.store_address || ''}\n` +
@@ -159,17 +159,13 @@ app.post(
       } else {
         if (data.vtd_type === 'icloud') {
           message +=
-            `\nGiữ CCCD khách : ${data.keep_cccd || ''}\n` +
-            `Máy chủ : ${data.server || ''}\n` +
+            `\nMáy chủ : ${data.server || ''}\n` +
             `CTV : ${data.staff || ''}`;
         } else if (data.vtd_type === 'store') {
           message +=
-            `\nGiữ CCCD khách : ${data.keep_cccd || ''}\n` +
-            `Tên cửa hàng : ${data.store_name || ''}\n` +
+            `\nTên cửa hàng : ${data.store_name || ''}\n` +
             `Số điện thoại cửa hàng : ${data.store_phone || ''}\n` +
             `Địa chỉ cửa hàng : ${data.store_address || ''}`;
-        } else {
-          message += `\nGiữ CCCD khách : ${data.keep_cccd || ''}`;
         }
 
         message +=
@@ -177,7 +173,7 @@ app.post(
           `Góp hàng tháng: ${data.monthly_payment || ''}`;
       }
 
-      // 1. Gửi tin nhắn văn bản kèm đúng 2 nút: Duyệt / Không duyệt
+      // 1. Gửi tin nhắn văn bản kèm đúng 2 nút ngay 1 lần gọi API
       const sentMsg = await bot.telegram.sendMessage(
         SOURCE_GROUP_ID,
         message,
@@ -185,33 +181,27 @@ app.post(
       );
       const rootMsgId = sentMsg.message_id;
 
-      // Gắn đúng rootMsgId vào 2 nút
-      await bot.telegram.editMessageReplyMarkup(
-        SOURCE_GROUP_ID,
-        rootMsgId,
-        undefined,
-        buildDecisionKeyboard(rootMsgId).reply_markup
-      );
+      // 2. Gửi song song các ảnh đính kèm lên nhóm duyệt
+      const photoJobs = [
+        { fileArr: files.cccd_front, caption: `🪪 CCCD Trước - ${data.fullname || ''}` },
+        { fileArr: files.cccd_back, caption: `🪪 CCCD Sau - ${data.fullname || ''}` },
+        { fileArr: files.portrait, caption: `👤 Chân Dung - ${data.fullname || ''}` },
+      ].filter((item) => item.fileArr && item.fileArr[0]);
 
-      // 2. Gửi ảnh đính kèm lên nhóm duyệt và lưu lại ID
-      const photoMsgIds = [];
-      const sendPhotoField = async (fileArr, caption) => {
-        if (fileArr && fileArr[0]) {
-          const photoMsg = await bot.telegram.sendPhoto(
+      const sentPhotos = await Promise.all(
+        photoJobs.map((item) =>
+          bot.telegram.sendPhoto(
             SOURCE_GROUP_ID,
             {
-              source: fileArr[0].buffer,
+              source: item.fileArr[0].buffer,
               filename: 'image.jpg',
             },
-            { caption }
-          );
-          photoMsgIds.push(photoMsg.message_id);
-        }
-      };
+            { caption: item.caption }
+          )
+        )
+      );
 
-      await sendPhotoField(files.cccd_front, `🪪 CCCD Trước - ${data.fullname || ''}`);
-      await sendPhotoField(files.cccd_back, `🪪 CCCD Sau - ${data.fullname || ''}`);
-      await sendPhotoField(files.portrait, `👤 Chân Dung - ${data.fullname || ''}`);
+      const photoMsgIds = sentPhotos.map((p) => p.message_id);
 
       pendingReview.set(rootMsgId, {
         sourceMessageId: rootMsgId,
@@ -221,11 +211,11 @@ app.post(
         rawText: message,
         createdAt: Date.now(),
       });
-      saveState(pendingReview, handledIds);
+      await saveStateAsync(pendingReview, handledIds);
 
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
-      console.error('Lỗi xử lý gửi form:', error.message);
+      console.error('❌ Lỗi xử lý gửi form:', error.message);
       res.status(500).json({ success: false, message: error.message });
     }
   }
