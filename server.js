@@ -1,4 +1,5 @@
 const express = require('express');
+const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { Telegraf, Markup } = require('telegraf');
@@ -14,8 +15,45 @@ const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
 const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
 // ======================================
 
+const PENDING_FILE = path.join(__dirname, 'pending_review.json');
+const MAX_AGE_MS = 24 * 60 * 60 * 1000; // Tự xóa hồ sơ chờ quá 24h
+
+function loadPendingReview() {
+  try {
+    if (!fs.existsSync(PENDING_FILE)) return new Map();
+    const raw = JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8'));
+    const now = Date.now();
+    const map = new Map();
+
+    for (const [key, val] of Object.entries(raw || {})) {
+      const id = Number(key);
+      if (!Number.isFinite(id) || !val) continue;
+      if (val.createdAt && now - val.createdAt > MAX_AGE_MS) continue;
+      map.set(id, val);
+    }
+    return map;
+  } catch (err) {
+    console.error('❌ Lỗi đọc pending_review.json:', err.message);
+    return new Map();
+  }
+}
+
+function savePendingReview(mapObj) {
+  try {
+    const obj = Object.fromEntries(mapObj.entries());
+    fs.writeFileSync(PENDING_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch (err) {
+    console.error('❌ Lỗi ghi pending_review.json:', err.message);
+  }
+}
+
 const bot = new Telegraf(BOT_TOKEN);
-const pendingReview = new Map(); // Lưu thông tin hồ sơ & ảnh chờ duyệt
+const pendingReview = loadPendingReview();
+savePendingReview(pendingReview);
+
+bot.catch((err, ctx) => {
+  console.error(`❌ Lỗi Telegraf (${ctx ? ctx.updateType : 'unknown'}):`, err.message || err);
+});
 
 function resolveTargetGroupId(meta = {}) {
   if (meta.vtdType === 'icloud') return ICLOUD_GROUP_ID;
@@ -161,7 +199,9 @@ app.post(
         category: data.category || '',
         vtdType: data.vtd_type || '',
         rawText: message,
+        createdAt: Date.now(),
       });
+      savePendingReview(pendingReview);
 
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
@@ -181,8 +221,8 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     return;
   }
 
-  // Xóa tạm dữ liệu để chặn bấm đúp nhiều lần
   pendingReview.delete(sourceMessageId);
+  savePendingReview(pendingReview);
 
   try {
     const targetGroupId = resolveTargetGroupId(reviewData);
@@ -194,8 +234,8 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     );
     await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
   } catch (err) {
-    // Khôi phục lại nếu chuyển tin nhắn lỗi
     pendingReview.set(sourceMessageId, reviewData);
+    savePendingReview(pendingReview);
     console.error('Lỗi duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true });
   }
@@ -212,6 +252,7 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
   }
 
   pendingReview.delete(sourceMessageId);
+  savePendingReview(pendingReview);
 
   try {
     await cleanupPhotos(ctx, reviewData.photoIds);
@@ -219,12 +260,17 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery('Đã từ chối hồ sơ!');
   } catch (err) {
     pendingReview.set(sourceMessageId, reviewData);
+    savePendingReview(pendingReview);
     console.error('Lỗi không duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true });
   }
 });
 
-bot.launch();
+bot.launch().then(() => {
+  console.log('🤖 Bot Telegram đã khởi động thành công');
+}).catch((err) => {
+  console.error('❌ Lỗi khởi động Bot Telegram:', err.message);
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
