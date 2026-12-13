@@ -8,7 +8,7 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAF4YEV_ZhWYZfBZII3jS4Sf0x9eJrrFzHg'; // Bot chính
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ'; // Bot chính
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
