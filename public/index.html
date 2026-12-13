@@ -220,6 +220,7 @@
         .btn-act:hover { transform: translateY(-2px); }
         .btn-file { background: var(--btn-file-bg); color: #f8fafc; border: 1px solid var(--card-border); }
         .btn-cam { background: var(--btn-cam-bg); box-shadow: 0 4px 10px rgba(56, 189, 248, 0.2); }
+        .btn-submit { background: var(--btn-submit-bg); box-shadow: 0 4px 14px var(--btn-submit-glow); }
         
         .preview-img { width: 100%; max-height: 240px; margin-bottom: 12px; border-radius: 12px; display: none; object-fit: cover; border: 1px solid var(--card-border); }
 
@@ -540,7 +541,6 @@
                         </select>
                     </div>
 
-                    <!-- Ô chọn Giữ CCCD của khách hay không -->
                     <div class="full-width">
                         <label>Có giữ cccd của khách hay là không:</label>
                         <select id="keep_cccd" class="req-field">
@@ -902,11 +902,13 @@
         const u = document.getElementById('newAccUser').value.trim();
         const p = document.getElementById('newAccPass').value.trim();
         const r = document.getElementById('newAccRole').value;
-        if (!u || !p) return;
+        if (!u || !p) { alert('Vui lòng nhập tên đăng nhập và mật khẩu!'); return; }
         const accs = getSystemAccounts();
         if (accs.some(a => a.username === u)) { alert('Tài khoản đã tồn tại!'); return; }
         accs.push({ username: u, passEnc: encodeSecret(p), role: r });
         saveSystemAccounts(accs);
+        document.getElementById('newAccUser').value = '';
+        document.getElementById('newAccPass').value = '';
         renderUserList();
         alert('Tạo tài khoản thành công!');
     }
@@ -1020,6 +1022,7 @@
         loanInput.value = '';
         loanInput.setAttribute('data-value', '0');
         document.getElementById('monthly_payment').value = '';
+        document.getElementById('status').innerText = '';
 
         applyRolePermissions();
         document.getElementById('dashboardScreen').style.display = 'none';
@@ -1304,7 +1307,6 @@
         if (dStorage) combinedFullName += ` ${dStorage}`;
         
         formData.append('fullname', combinedFullName);
-        formData.append('server', getValue('server'));
         formData.append('phone', getValue('phone'));
         formData.append('zalo_phone', getValue('zalo_phone'));
         formData.append('job', getValue('job'));
@@ -1350,13 +1352,23 @@
                 method: 'POST',
                 body: formData
             });
-            const result = await response.json();
+
+            const rawText = await response.text();
+            let result;
+            try {
+                result = JSON.parse(rawText);
+            } catch (parseErr) {
+                throw new Error(`Máy chủ phản hồi lỗi (${response.status}). Vui lòng thử lại!`);
+            }
 
             if (result.success) {
                 alert('✅ ĐÃ GỬI HỒ SƠ THÀNH CÔNG!');
                 statusDiv.style.color = 'var(--primary)';
                 statusDiv.innerText = '✅ Đã gửi hồ sơ thành công!';
                 document.getElementById('telegramForm').reset();
+                document.getElementById('loan_amount_input').setAttribute('data-value', '0');
+                document.getElementById('monthly_payment').value = '';
+                updateStorageOptions();
                 
                 document.getElementById('term1').checked = false;
                 document.getElementById('term2').checked = false;
@@ -1378,7 +1390,7 @@
                 }
 
             } else {
-                throw new Error(result.message);
+                throw new Error(result.message || 'Không thể gửi hồ sơ');
             }
         } catch (error) {
             alert('❌ Lỗi gửi hồ sơ: ' + error.message);
