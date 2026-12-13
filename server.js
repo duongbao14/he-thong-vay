@@ -8,7 +8,18 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ'; // Bot chính
+const RAW_TOKEN =
+  process.env.TELEGRAM_BOT_TOKEN ||
+  process.env.BOT_TOKEN ||
+  '8785235098:AAF4YEV_ZhWYZfBZII3jS4Sf0x9eJrrFzHg';
+
+function normalizeToken(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  return cleaned.startsWith('bot') ? cleaned.slice(3) : cleaned;
+}
+
+const BOT_TOKEN = normalizeToken(RAW_TOKEN);
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
@@ -55,6 +66,25 @@ function saveStateAsync(pendingMap, handledSet) {
     .then(() => fs.promises.writeFile(PENDING_FILE, JSON.stringify(payload, null, 2), 'utf8'))
     .catch((err) => console.error('❌ Lỗi ghi pending_review.json:', err.message));
   return writeQueue;
+}
+
+async function retryTelegram(fn, retries = 3, delayMs = 1500) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || '');
+      if (/40[0134]:/.test(msg)) {
+        throw err;
+      }
+      if (i < retries - 1) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs * (i + 1)));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 const bot = new Telegraf(BOT_TOKEN);
@@ -175,22 +205,24 @@ app.post(
           `Góp hàng tháng: ${data.monthly_payment || ''}`;
       }
 
-      // 1. Gửi tin nhắn văn bản kèm 2 nút tạm, sau đó gắn đúng message_id thật vào callback_data
-      const sentMsg = await bot.telegram.sendMessage(
-        SOURCE_GROUP_ID,
-        message,
-        buildDecisionKeyboard('pending')
+      // 1. Gửi tin nhắn văn bản và gắn đúng message_id thật vào nút
+      const sentMsg = await retryTelegram(() =>
+        bot.telegram.sendMessage(
+          SOURCE_GROUP_ID,
+          message,
+          buildDecisionKeyboard('pending')
+        )
       );
       const rootMsgId = sentMsg.message_id;
 
-      await bot.telegram
-        .editMessageReplyMarkup(
+      await retryTelegram(() =>
+        bot.telegram.editMessageReplyMarkup(
           SOURCE_GROUP_ID,
           rootMsgId,
           undefined,
           buildDecisionKeyboard(rootMsgId).reply_markup
         )
-        .catch(() => {});
+      ).catch(() => {});
 
       // 2. Gửi song song các ảnh đính kèm lên nhóm duyệt
       const photoJobs = [
@@ -201,13 +233,15 @@ app.post(
 
       const sentPhotos = await Promise.all(
         photoJobs.map((item) =>
-          bot.telegram.sendPhoto(
-            SOURCE_GROUP_ID,
-            {
-              source: item.fileArr[0].buffer,
-              filename: 'image.jpg',
-            },
-            { caption: item.caption }
+          retryTelegram(() =>
+            bot.telegram.sendPhoto(
+              SOURCE_GROUP_ID,
+              {
+                source: item.fileArr[0].buffer,
+                filename: 'image.jpg',
+              },
+              { caption: item.caption }
+            )
           )
         )
       );
@@ -226,8 +260,9 @@ app.post(
 
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
-      console.error('❌ Lỗi xử lý gửi form:', error.message);
-      res.status(500).json({ success: false, message: error.message });
+      const detail = error?.cause?.code || error?.code || error?.message || 'Unknown error';
+      console.error('❌ Lỗi gửi hồ sơ:', detail);
+      res.status(500).json({ success: false, message: detail });
     }
   }
 );
@@ -249,8 +284,9 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     const targetGroupId = resolveTargetGroupId(reviewData);
     const targetLabel = targetGroupId === ICLOUD_GROUP_ID ? 'nhóm iCloud' : 'nhóm MDM';
 
-    // Chỉ chuyển tin nhắn văn bản hồ sơ sang nhóm đích, không forward ảnh
-    await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
+    await retryTelegram(() =>
+      ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId)
+    );
 
     await ctx.editMessageText(
       `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (không kèm ảnh).`
@@ -258,7 +294,7 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`).catch(() => {});
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('❌ Lỗi duyệt hồ sơ:', err.message);
+    console.error('❌ Lỗi duyệt hồ sơ:', err.message || err);
     await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true }).catch(() => {});
   }
 });
@@ -281,7 +317,7 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery('Đã từ chối hồ sơ!').catch(() => {});
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('❌ Lỗi không duyệt hồ sơ:', err.message);
+    console.error('❌ Lỗi không duyệt hồ sơ:', err.message || err);
     await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true }).catch(() => {});
   }
 });
@@ -293,6 +329,10 @@ app.listen(PORT, () => {
 
 (async () => {
   try {
+    if (!BOT_TOKEN) {
+      console.error('❌ Thiếu TELEGRAM_BOT_TOKEN');
+      return;
+    }
     await bot.telegram.deleteWebhook({ drop_pending_updates: false });
     await bot.launch({ dropPendingUpdates: false });
     botStarted = true;
