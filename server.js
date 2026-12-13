@@ -11,7 +11,7 @@ const upload = multer({ storage: multer.memoryStorage() });
 const RAW_TOKEN =
   process.env.TELEGRAM_BOT_TOKEN ||
   process.env.BOT_TOKEN ||
-  '8785235098:AAF4YEV_ZhWYZfBZII3jS4Sf0x9eJrrFzHg';
+  '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ';
 
 function normalizeToken(raw) {
   const cleaned = String(raw || '').trim();
