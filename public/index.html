@@ -451,6 +451,9 @@
                     <input type="tel" id="parent_phone" class="req-field phone-input" placeholder="09x... (10 số)">
                     <div class="error-msg" id="error-parent_phone">⚠️ SĐT phải bắt đầu bằng số 0 và đúng 10 số.</div>
                 </div>
+
+                <div class="full-width"><label>Link FB người thân 1:</label><input type="url" id="fb_nt1" class="req-field" placeholder="https://www.facebook.com/..."></div>
+                <div class="full-width"><label>Link FB người thân 2:</label><input type="url" id="fb_nt2" class="req-field" placeholder="https://www.facebook.com/..."></div>
             </div>
 
             <div class="form-section-title">THÔNG TIN THIẾT BỊ & KHOẢN VAY</div>
@@ -534,6 +537,16 @@
                             <option value="" disabled selected>-- Chọn hình thức --</option>
                             <option value="icloud">Vay tài lộc iCloud (Cần Máy chủ & CTV)</option>
                             <option value="store">Vay thông qua cửa hàng (Cần Địa chỉ & SĐT)</option>
+                        </select>
+                    </div>
+
+                    <!-- Ô chọn Giữ CCCD của khách hay không -->
+                    <div class="full-width">
+                        <label>Có giữ cccd của khách hay là không:</label>
+                        <select id="keep_cccd" class="req-field">
+                            <option value="" disabled selected>-- Chọn hình thức --</option>
+                            <option value="Có">Có</option>
+                            <option value="Không">Không</option>
                         </select>
                     </div>
 
@@ -1148,33 +1161,6 @@
         });
     });
 
-    // Nén ảnh trước khi gửi để giảm dung lượng và tăng tốc upload
-    async function compressImageFile(fileOrBlob, maxDimension = 1280, quality = 0.78) {
-        if (!fileOrBlob) return null;
-        try {
-            const bitmap = await createImageBitmap(fileOrBlob);
-            let { width, height } = bitmap;
-            if (width > maxDimension || height > maxDimension) {
-                const ratio = Math.min(maxDimension / width, maxDimension / height);
-                width = Math.round(width * ratio);
-                height = Math.round(height * ratio);
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(bitmap, 0, 0, width, height);
-            if (typeof bitmap.close === 'function') bitmap.close();
-
-            const blob = await new Promise((resolve) =>
-                canvas.toBlob(resolve, 'image/jpeg', quality)
-            );
-            return blob || fileOrBlob;
-        } catch (err) {
-            return fileOrBlob;
-        }
-    }
-
     function triggerCamera(inputId) {
         document.getElementById(inputId).click();
     }
@@ -1279,7 +1265,7 @@
         submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> ĐANG GỬI HỒ SƠ...';
 
         statusDiv.style.color = '#f8fafc';
-        statusDiv.innerText = '⏳ Đang nén ảnh & gửi hồ sơ...';
+        statusDiv.innerText = '⏳ Đang tải dữ liệu hồ sơ lên hệ thống...';
 
         const getValue = (id) => {
             const el = document.getElementById(id);
@@ -1326,11 +1312,14 @@
         formData.append('parent_name', getValue('parent_name'));
         formData.append('parent_phone', getValue('parent_phone'));
         formData.append('fb_kh', getValue('fb_kh'));
+        formData.append('fb_nt1', getValue('fb_nt1'));
+        formData.append('fb_nt2', getValue('fb_nt2'));
         formData.append('device_type', dType); 
         formData.append('device_storage', dStorage); 
         formData.append('imei1', getValue('imei1'));
         formData.append('imei2', getValue('imei2'));
         formData.append('seri', getValue('seri'));
+        formData.append('keep_cccd', getValue('keep_cccd'));
         formData.append('loan_info', loan_info);
         formData.append('monthly_payment', getValue('monthly_payment'));
 
@@ -1352,15 +1341,9 @@
             }
         }
 
-        const [frontCompressed, backCompressed, portraitCompressed] = await Promise.all([
-            compressImageFile(imagesData.cccd_front),
-            compressImageFile(imagesData.cccd_back),
-            compressImageFile(imagesData.portrait),
-        ]);
-
-        if (frontCompressed) formData.append('cccd_front', frontCompressed, 'cccd_front.jpg');
-        if (backCompressed) formData.append('cccd_back', backCompressed, 'cccd_back.jpg');
-        if (portraitCompressed) formData.append('portrait', portraitCompressed, 'portrait.jpg');
+        if (imagesData.cccd_front) formData.append('cccd_front', imagesData.cccd_front);
+        if (imagesData.cccd_back) formData.append('cccd_back', imagesData.cccd_back);
+        if (imagesData.portrait) formData.append('portrait', imagesData.portrait);
 
         try {
             const response = await fetch('/api/submit-form', {
