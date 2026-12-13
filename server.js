@@ -19,7 +19,7 @@ const upload = multer({
 });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk';
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHTBeFBXX8OJSYPK6h-bby68adAMTf7f9o';
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
