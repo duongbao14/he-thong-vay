@@ -1,3 +1,4 @@
+try { require('dotenv').config(); } catch (e) {}
 const dns = require('dns');
 const https = require('https');
 const express = require('express');
@@ -6,7 +7,7 @@ const path = require('path');
 const multer = require('multer');
 const { Telegraf, Markup } = require('telegraf');
 
-// Ép Node.js v20 ưu tiên IPv4 để tránh lỗi AggregateError khi gọi Telegram
+// Ép Node.js v20 ưu tiên IPv4
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
@@ -15,11 +16,15 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ'; // Bot chính
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk';
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
 const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
+
+// Nếu VPS bị nhà mạng chặn Telegram, dán link Cloudflare Worker vào đây (VD: 'https://tg-proxy.xxx.workers.dev')
+// Nếu không bị chặn thì để trống ''
+const TELEGRAM_API_ROOT = process.env.TELEGRAM_API_ROOT || '';
 // ======================================
 
 const PENDING_FILE = path.join(__dirname, 'pending_review.json');
@@ -64,13 +69,15 @@ function saveState(pendingMap, handledSet) {
   }
 }
 
-// Khởi tạo Bot với Agent ép dùng IPv4
+// Cấu hình kết nối Telegram ép IPv4 + hỗ trợ Proxy Cloudflare Worker
 const ipv4Agent = new https.Agent({ family: 4, keepAlive: true });
-const bot = new Telegraf(BOT_TOKEN, {
-  telegram: {
-    agent: ipv4Agent,
-  },
-});
+const telegramOptions = { agent: ipv4Agent };
+if (TELEGRAM_API_ROOT) {
+  telegramOptions.apiRoot = TELEGRAM_API_ROOT.replace(/\/+$/, '');
+}
+
+const bot = new Telegraf(BOT_TOKEN, { telegram: telegramOptions });
+let isBotRunning = false;
 
 const { pending: pendingReview, handledIds } = loadState();
 saveState(pendingReview, handledIds);
@@ -239,7 +246,7 @@ app.post(
 
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
-      console.error('Lỗi xử lý gửi form:', error);
+      console.error('❌ Lỗi xử lý gửi form:', error.message || error);
       res.status(500).json({ success: false, message: error.message || 'Lỗi kết nối Telegram' });
     }
   }
@@ -270,7 +277,7 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('Lỗi duyệt hồ sơ:', err.message);
+    console.error('❌ Lỗi duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true });
   }
 });
@@ -293,21 +300,31 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery('Đã từ chối hồ sơ!');
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('Lỗi không duyệt hồ sơ:', err.message);
+    console.error('❌ Lỗi không duyệt hồ sơ:', err.message);
     await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true });
   }
 });
 
-bot.launch().then(() => {
-  console.log('🤖 Bot Telegram đã khởi động thành công');
-}).catch((err) => {
-  console.error('❌ Lỗi khởi động Bot Telegram:', err.message);
-});
+bot.launch()
+  .then(() => {
+    isBotRunning = true;
+    console.log('🤖 Bot Telegram đã khởi động thành công');
+  })
+  .catch((err) => {
+    console.error('❌ Lỗi khởi động Bot Telegram:', err.message || err);
+  });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`🚀 Hệ thống Backend và Bot đang chạy tại: http://localhost:${PORT}`);
 });
 
-process.once('SIGINT', () => bot.stop('SIGINT'));
-process.once('SIGTERM', () => bot.stop('SIGTERM'));
+function gracefulStop(signal) {
+  if (isBotRunning) {
+    try { bot.stop(signal); } catch (e) {}
+  }
+  process.exit(0);
+}
+
+process.once('SIGINT', () => gracefulStop('SIGINT'));
+process.once('SIGTERM', () => gracefulStop('SIGTERM'));
