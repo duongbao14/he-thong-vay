@@ -270,7 +270,7 @@ app.post(
   }
 );
 
-// Xử lý khi bấm nút ✅ Duyệt (chỉ dùng 1 lần, chuyển kèm toàn bộ 3 ảnh)
+// Xử lý khi bấm nút ✅ Duyệt (chuyển kèm 3 ảnh sang nhóm đích -> xóa sạch trên nhóm duyệt)
 bot.action(/^approve_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
   const reviewData = claimOnce(sourceMessageId);
@@ -282,21 +282,20 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
   }
 
   try {
-    await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
-
     const targetGroupId = resolveTargetGroupId(reviewData);
     const targetLabel = targetGroupId === ICLOUD_GROUP_ID ? 'nhóm iCloud' : 'nhóm MDM';
 
-    // Chuyển tin nhắn văn bản + toàn bộ ảnh sang nhóm đích
+    // 1. Chuyển tin nhắn văn bản + toàn bộ ảnh sang nhóm đích
     await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
     for (const photoId of reviewData.photoIds || []) {
       await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, photoId).catch(() => {});
     }
 
-    await ctx.editMessageText(
-      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (đã kèm ảnh).`
-    );
-    await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
+    // 2. Xóa sạch tin nhắn hồ sơ và 3 ảnh trên nhóm duyệt
+    await cleanupPhotos(ctx, reviewData.photoIds);
+    await ctx.telegram.deleteMessage(SOURCE_GROUP_ID, sourceMessageId).catch(() => {});
+
+    await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel} và xóa khỏi nhóm duyệt!`);
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
     console.error('❌ Lỗi duyệt hồ sơ:', err.message);
