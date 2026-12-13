@@ -10,7 +10,7 @@ const app = express();
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
 const BOT_TOKEN =
   process.env.TELEGRAM_BOT_TOKEN ||
-  '8785235098:8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ';
+  '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ';
 const SOURCE_GROUP_ID = Number(process.env.SOURCE_GROUP_ID || -1003645575289); // Nhóm duyệt hồ sơ
 const MDM_GROUP_ID = Number(process.env.MDM_GROUP_ID || -1004430700287); // Nhóm MDM
 const ICLOUD_GROUP_ID = Number(process.env.ICLOUD_GROUP_ID || -1003472574391); // Nhóm iCloud
