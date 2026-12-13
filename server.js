@@ -19,14 +19,12 @@ const upload = multer({
 });
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHTBeFBXX8OJSYPK6h-bby68adAMTf7f9o';
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk';
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
 const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
 
-// Nếu VPS bị nhà mạng chặn Telegram, dán link Cloudflare Worker vào đây (VD: 'https://tg-proxy.xxx.workers.dev')
-// Nếu không bị chặn thì để trống ''
 const TELEGRAM_API_ROOT = process.env.TELEGRAM_API_ROOT || '';
 // ======================================
 
@@ -242,7 +240,7 @@ app.post(
             SOURCE_GROUP_ID,
             {
               source: fileArr[0].buffer,
-              filename: 'image.jpg',
+              filename: fileArr[0].originalname || 'image.jpg',
             },
             { caption }
           );
@@ -272,7 +270,7 @@ app.post(
   }
 );
 
-// Xử lý khi bấm nút ✅ Duyệt (chỉ dùng 1 lần, không chuyển kèm ảnh)
+// Xử lý khi bấm nút ✅ Duyệt (chỉ dùng 1 lần, chuyển kèm toàn bộ 3 ảnh)
 bot.action(/^approve_(\d+)$/, async (ctx) => {
   const sourceMessageId = Number(ctx.match[1]);
   const reviewData = claimOnce(sourceMessageId);
@@ -289,10 +287,14 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     const targetGroupId = resolveTargetGroupId(reviewData);
     const targetLabel = targetGroupId === ICLOUD_GROUP_ID ? 'nhóm iCloud' : 'nhóm MDM';
 
+    // Chuyển tin nhắn văn bản + toàn bộ ảnh sang nhóm đích
     await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, sourceMessageId);
+    for (const photoId of reviewData.photoIds || []) {
+      await ctx.telegram.forwardMessage(targetGroupId, SOURCE_GROUP_ID, photoId).catch(() => {});
+    }
 
     await ctx.editMessageText(
-      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (không kèm ảnh).`
+      `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (đã kèm ảnh).`
     );
     await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
   } catch (err) {
