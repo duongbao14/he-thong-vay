@@ -7,16 +7,19 @@ const path = require('path');
 const multer = require('multer');
 const { Telegraf, Markup } = require('telegraf');
 
-// Ép Node.js v20 ưu tiên IPv4
+// Ép Node.js v20 ưu tiên IPv4 để tránh lỗi kết nối Telegram
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 
 const app = express();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }, // Tối đa 15MB / ảnh
+});
 
 // ====== CẤU HÌNH TOKEN & ID NHÓM ======
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHqrDcclHeeUii5CCKsvcIYfY7YQZNB7jQ';
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAFFeY2npHmBRlt8ftqvHt1EJZE8mwv0kxk';
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
@@ -69,7 +72,7 @@ function saveState(pendingMap, handledSet) {
   }
 }
 
-// Cấu hình kết nối Telegram ép IPv4 + hỗ trợ Proxy Cloudflare Worker
+// Khởi tạo Bot ép IPv4 + hỗ trợ Proxy Cloudflare Worker
 const ipv4Agent = new https.Agent({ family: 4, keepAlive: true });
 const telegramOptions = { agent: ipv4Agent };
 if (TELEGRAM_API_ROOT) {
@@ -128,19 +131,36 @@ function releaseClaim(sourceMessageId, reviewData) {
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, 'public')));
+
+// Tự động phục vụ file giao diện dù để trong thư mục public/ hay thư mục gốc
+const publicDir = path.join(__dirname, 'public');
+app.use(express.static(publicDir));
+app.get('/', (req, res) => {
+  const publicIndex = path.join(publicDir, 'index.html');
+  const rootIndex = path.join(__dirname, 'index.html');
+  if (fs.existsSync(publicIndex)) return res.sendFile(publicIndex);
+  if (fs.existsSync(rootIndex)) return res.sendFile(rootIndex);
+  res.status(404).send('Không tìm thấy file index.html');
+});
 
 // API Nhận hồ sơ từ trang Web gửi lên và tạo 2 nút: Duyệt / Không duyệt
 app.post(
   '/api/submit-form',
-  upload.fields([
-    { name: 'cccd_front', maxCount: 1 },
-    { name: 'cccd_back', maxCount: 1 },
-    { name: 'portrait', maxCount: 1 },
-  ]),
+  (req, res, next) => {
+    upload.fields([
+      { name: 'cccd_front', maxCount: 1 },
+      { name: 'cccd_back', maxCount: 1 },
+      { name: 'portrait', maxCount: 1 },
+    ])(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({ success: false, message: 'Lỗi tải ảnh lên: ' + err.message });
+      }
+      next();
+    });
+  },
   async (req, res) => {
     try {
-      const data = req.body;
+      const data = req.body || {};
       const files = req.files || {};
 
       let categoryText = (data.category || '').toUpperCase();
@@ -247,7 +267,7 @@ app.post(
       res.json({ success: true, message: 'Gửi hồ sơ thành công!' });
     } catch (error) {
       console.error('❌ Lỗi xử lý gửi form:', error.message || error);
-      res.status(500).json({ success: false, message: error.message || 'Lỗi kết nối Telegram' });
+      res.status(500).json({ success: false, message: error.message || 'Lỗi kết nối máy chủ Telegram' });
     }
   }
 );
