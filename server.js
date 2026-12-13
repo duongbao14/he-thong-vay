@@ -58,6 +58,8 @@ function saveStateAsync(pendingMap, handledSet) {
 }
 
 const bot = new Telegraf(BOT_TOKEN);
+let botStarted = false;
+
 const { pending: pendingReview, handledIds } = loadState();
 saveStateAsync(pendingReview, handledIds);
 
@@ -173,13 +175,22 @@ app.post(
           `Góp hàng tháng: ${data.monthly_payment || ''}`;
       }
 
-      // 1. Gửi tin nhắn văn bản kèm đúng 2 nút ngay 1 lần gọi API
+      // 1. Gửi tin nhắn văn bản kèm 2 nút tạm, sau đó gắn đúng message_id thật vào callback_data
       const sentMsg = await bot.telegram.sendMessage(
         SOURCE_GROUP_ID,
         message,
         buildDecisionKeyboard('pending')
       );
       const rootMsgId = sentMsg.message_id;
+
+      await bot.telegram
+        .editMessageReplyMarkup(
+          SOURCE_GROUP_ID,
+          rootMsgId,
+          undefined,
+          buildDecisionKeyboard(rootMsgId).reply_markup
+        )
+        .catch(() => {});
 
       // 2. Gửi song song các ảnh đính kèm lên nhóm duyệt
       const photoJobs = [
@@ -228,7 +239,7 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
 
   if (!reviewData) {
     await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
-    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true });
+    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true }).catch(() => {});
     return;
   }
 
@@ -244,11 +255,11 @@ bot.action(/^approve_(\d+)$/, async (ctx) => {
     await ctx.editMessageText(
       `${reviewData.rawText}\n\n✅ ĐÃ DUYỆT và chuyển sang ${targetLabel} (không kèm ảnh).`
     );
-    await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`);
+    await ctx.answerCbQuery(`Đã duyệt -> ${targetLabel}!`).catch(() => {});
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('Lỗi duyệt hồ sơ:', err.message);
-    await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true });
+    console.error('❌ Lỗi duyệt hồ sơ:', err.message);
+    await ctx.answerCbQuery('Có lỗi xảy ra, xem terminal!', { show_alert: true }).catch(() => {});
   }
 });
 
@@ -259,7 +270,7 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
 
   if (!reviewData) {
     await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
-    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true });
+    await ctx.answerCbQuery('Hồ sơ này đã được xử lý trước đó!', { show_alert: true }).catch(() => {});
     return;
   }
 
@@ -267,18 +278,12 @@ bot.action(/^reject_(\d+)$/, async (ctx) => {
     await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
     await cleanupPhotos(ctx, reviewData.photoIds);
     await ctx.editMessageText(`${reviewData.rawText}\n\n❌ KHÔNG DUYỆT hồ sơ.`);
-    await ctx.answerCbQuery('Đã từ chối hồ sơ!');
+    await ctx.answerCbQuery('Đã từ chối hồ sơ!').catch(() => {});
   } catch (err) {
     releaseClaim(sourceMessageId, reviewData);
-    console.error('Lỗi không duyệt hồ sơ:', err.message);
-    await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true });
+    console.error('❌ Lỗi không duyệt hồ sơ:', err.message);
+    await ctx.answerCbQuery('Có lỗi xảy ra!', { show_alert: true }).catch(() => {});
   }
-});
-
-bot.launch().then(() => {
-  console.log('🤖 Bot Telegram đã khởi động thành công');
-}).catch((err) => {
-  console.error('❌ Lỗi khởi động Bot Telegram:', err.message);
 });
 
 const PORT = process.env.PORT || 3000;
@@ -286,5 +291,25 @@ app.listen(PORT, () => {
   console.log(`🚀 Hệ thống Backend và Bot đang chạy tại: http://localhost:${PORT}`);
 });
 
-process.once('SIGINT', () => bot.stop('SIGINT'));
-process.once('SIGTERM', () => bot.stop('SIGTERM'));
+(async () => {
+  try {
+    await bot.telegram.deleteWebhook({ drop_pending_updates: false });
+    await bot.launch({ dropPendingUpdates: false });
+    botStarted = true;
+    console.log('🤖 Bot Telegram đã khởi động thành công');
+  } catch (err) {
+    botStarted = false;
+    console.error('❌ Lỗi khởi động Bot Telegram:', err.message || err);
+  }
+})();
+
+function safeStop(signal) {
+  if (!botStarted) return;
+  botStarted = false;
+  try {
+    bot.stop(signal);
+  } catch (_) {}
+}
+
+process.once('SIGINT', () => safeStop('SIGINT'));
+process.once('SIGTERM', () => safeStop('SIGTERM'));
