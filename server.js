@@ -23,7 +23,7 @@ const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8785235098:AAHTBeFBXX8OJSYP
 const SOURCE_GROUP_ID = -1003645575289; // Nhóm duyệt hồ sơ
 
 const MDM_GROUP_ID = -1004430700287; // Nhóm MDM
-const ICLOUD_GROUP_ID = -1003472574391; // Nhóm iCloud
+const ICLOUD_GROUP_ID = -1004430700287; // Nhóm iCloud
 
 const TELEGRAM_API_ROOT = process.env.TELEGRAM_API_ROOT || '';
 // ======================================
